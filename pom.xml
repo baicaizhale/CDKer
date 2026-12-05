@@ -131,6 +131,14 @@
         <scope>provided</scope>
     </dependency>
 
+    <!-- HTTP 服务运行库：仅编译可见，开启 http-admin 时由 LibraryManager 下载到 plugins/CDKer/libs -->
+    <dependency>
+      <groupId>io.undertow</groupId>
+      <artifactId>undertow-core</artifactId>
+      <version>2.4.4.Final</version>
+      <scope>provided</scope>
+    </dependency>
+
     <!-- Lombok -->
     <dependency>
         <groupId>org.projectlombok</groupId>

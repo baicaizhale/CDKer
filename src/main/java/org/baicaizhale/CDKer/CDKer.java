@@ -1,6 +1,8 @@
 package org.baicaizhale.CDKer;
 
 import org.baicaizhale.CDKer.command.MainCommandExecutor;
+import org.baicaizhale.CDKer.http.HttpAdminService;
+import org.baicaizhale.CDKer.library.LibraryManager;
 import org.baicaizhale.CDKer.listener.PlayerJoinListener;
 import org.baicaizhale.CDKer.manager.ConfigurationManager;
 import org.baicaizhale.CDKer.database.DatabaseManager;
@@ -21,6 +23,8 @@ public class CDKer extends JavaPlugin {
     private CdkRecordDao cdkRecordDao;
     private CdkLogDao cdkLogDao;
     private PendingSequenceDao pendingSequenceDao;
+    private LibraryManager libraryManager;
+    private HttpAdminService httpAdminService;
     private volatile WatchService watcher;
     private volatile Thread watchThread;
     private long lastReloadTime = 0L; // 新增：记录上次重载时间
@@ -32,6 +36,14 @@ public class CDKer extends JavaPlugin {
         // 初始化配置管理器
         configurationManager = new ConfigurationManager(this);
         configurationManager.loadAllConfigs();
+
+        // 按需下载 HTTP 服务依赖（Undertow）；下载失败不禁用插件，仅 HTTP 接口不可用
+        libraryManager = new LibraryManager(this);
+        try {
+            libraryManager.ensureEnabledFeatures(getConfig());
+        } catch (RuntimeException e) {
+            getLogger().severe("准备 HTTP 服务依赖失败，HTTP 接口将不可用: " + e.getMessage());
+        }
 
         // 初始化数据库
         try {
@@ -55,6 +67,10 @@ public class CDKer extends JavaPlugin {
         getServer().getPluginManager().registerEvents(
                 new PlayerJoinListener(this, mainCommandExecutor.getUseExecutor()), this);
 
+        // 启动 HTTP 管理接口（默认关闭）
+        httpAdminService = new HttpAdminService(this, libraryManager);
+        httpAdminService.start();
+
         // 启动文件监听
         startWatchingConfigs();
 
@@ -70,6 +86,11 @@ public class CDKer extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        // 停止 HTTP 管理接口
+        if (httpAdminService != null) {
+            httpAdminService.stop();
+        }
+
         // 停止文件监听
         stopWatchingConfigs();
 
@@ -98,6 +119,10 @@ public class CDKer extends JavaPlugin {
 
     public PendingSequenceDao getPendingSequenceDao() {
         return pendingSequenceDao;
+    }
+
+    public HttpAdminService getHttpAdminService() {
+        return httpAdminService;
     }
 
     /**
