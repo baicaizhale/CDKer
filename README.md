@@ -14,6 +14,7 @@ CDKer 是一个运行在Spigot1.18+的Minecraft服务器插件，用于管理和
   - [创建CDK](#创建cdk)
   - [使用CDK](#使用cdk)
   - [管理CDK](#管理cdk)
+- [HTTP 管理接口](#http-管理接口)
 - [权限节点](#权限节点)
 - [数据库支持](#数据库支持)
 - [命令参考](#命令参考)
@@ -33,6 +34,7 @@ CDKer 是一个运行在Spigot1.18+的Minecraft服务器插件，用于管理和
 - 📋 **列表分页**：支持分页浏览CDK列表，便于管理大量CDK
 - 📢 **使用广播**：可配置CDK使用时的全服广播通知
 - 🔄 **热重载配置**：支持在不重启服务器的情况下重载配置文件
+- 🌐 **HTTP 管理接口**：可选的 Bearer 鉴权 REST API，支持创建/销毁/查询 CDK，依赖按需下载
 
 ## 安装说明
 
@@ -179,6 +181,107 @@ permissions:
 ```
 /cdk export <文件名>
 ```
+
+## HTTP 管理接口
+
+仿造 FakePlayer-CE 的可选 HTTP 管理接口，默认关闭，适合 Web 面板和自动化脚本调用。
+
+### 启用与依赖自动下载
+
+在 `config.yml` 中设置：
+
+```yaml
+http-admin:
+  enabled: true
+  host: "127.0.0.1"
+  port: 3254
+  token: "自定义令牌"
+  allow-get: true
+  interface:
+    create: true
+    delete: true
+    query: true
+    list: true
+    set: true
+    add: true
+    logs: true
+    reload: true
+    export: true
+    import: false
+    import-replace: false
+    delete-all: false
+```
+
+Undertow 等运行库**不打包进插件 jar**：首次以 `enabled: true` 启动时会在**后台线程**下载到 `plugins/CDKer/libs/`，下载完成并校验通过后才启动 HTTP 服务，**不会阻塞开服**；之后复用缓存。每个 jar 都会与内置的 SHA-256 摘要逐字节比对，缓存文件每次启动也会重新校验，校验失败即重新下载，绝不加载未经验证的 jar。仓库地址**只允许 https**（杜绝明文下载被劫持）。
+
+也可以用启动参数指定 Maven 镜像（必须为 https，兼容 FakePlayer-CE 的参数名，`CDKer.` 前缀优先）：
+
+```bash
+java -DLeaf.library-download-repo=https://maven.aliyun.com/repository/public -jar paper.jar
+java -DCDKer.library-download-repo=https://repo1.maven.org/maven2 -jar paper.jar
+```
+
+HTTP 相关配置同样支持用启动参数覆盖（优先级高于 `config.yml`），例如：
+
+```bash
+java -DCDKer.http-admin.enabled=true \
+     -DCDKer.http-admin.host=127.0.0.1 \
+     -DCDKer.http-admin.port=3254 \
+     -DCDKer.http-admin.token=my-secret \
+     -jar paper.jar
+```
+
+支持的参数键：`enabled`、`host`、`port`、`token`、`allow-get`、`allowed-hosts`（逗号分隔）、`cors.enabled`、`cors.allowed-origins`、`cors.max-age`、`rate-limit.requests-per-minute`、`rate-limit.auth-failures`、`rate-limit.lockout-seconds`。
+
+### 调用方式
+
+- `GET` 与 `POST` 均支持（`allow-get: false` 时只允许 `POST`）；参数放在 query string 中。
+- 令牌**只能**通过请求头传递：`Authorization: Bearer <token>`。
+- 响应为 JSON，格式为 `{"status":"success", ...}` 或 `{"status":"failure","msg":"..."}`。
+- 每个接口都可在 `http-admin.interface` 下单独开关；`/cdk/delete-all` 默认关闭。
+
+### 端点
+
+| 端点 | 说明 | 主要参数 |
+|------|------|----------|
+| `/health` | 健康检查 | 无 |
+| `/cdk/create`（别名 `/create`） | 创建 CDK | `amount`、`commands`（`\|` 分隔，支持 `sleep`）、`uses`、`note`、`expire`、`type`、`multi` |
+| `/cdk/delete`（别名 `/cdk/destroy`、`/delete`、`/destroy`） | 销毁 CDK（同时清理使用日志） | `id` 或 `code` |
+| `/cdk/query`（别名 `/query`） | 查询 CDK 详情 | `id` 或 `code` |
+| `/cdk/list`（别名 `/list`） | 分页列出 CDK | `page`、`per-page`、`type` |
+| `/cdk/set`（别名 `/set`） | 修改属性 | `id`/`code`、`property`、`value` |
+| `/cdk/add`（别名 `/add`） | 增加兑换次数 | `id`/`code`、`amount` |
+| `/cdk/logs`（别名 `/logs`） | 分页查询兑换日志 | `page`、`per-page`、`player`/`uuid`/`type` |
+| `/cdk/reload`（别名 `/reload`） | 重载配置与语言文件 | 无 |
+| `/cdk/export`（别名 `/export`） | 导出 CDK 到插件目录内的 YAML 文件；出于安全禁止使用 `config.yml`、`lang_*.yml`、数据库文件等名称 | `file`（默认 `cdks.yml`） |
+| `/cdk/import`（别名 `/import`） | 从插件目录内的 YAML 文件导入（默认关闭）；同样禁止读取插件配置/数据库文件 | `file`、`replace` |
+| `/cdk/delete-all`（别名 `/delete-all`） | 清空全部 CDK 与日志（默认关闭） | 无 |
+
+示例：
+
+```bash
+# 创建 2 个 CDK，每个可兑换 1 次
+curl -G 'http://127.0.0.1:3254/cdk/create' \
+  -H 'Authorization: Bearer my-secret' \
+  --data-urlencode 'amount=2' \
+  --data-urlencode 'commands=give {player} diamond 1|say 感谢兑换' \
+  --data-urlencode 'uses=1' \
+  --data-urlencode 'note=新手礼包' \
+  --data-urlencode 'type=newbie'
+
+# 销毁指定 CDK
+curl -G 'http://127.0.0.1:3254/cdk/delete' \
+  -H 'Authorization: Bearer my-secret' \
+  --data-urlencode 'code=ABCDEFGHIJKL'
+```
+
+安全说明：
+
+- 接口没有 TLS，请勿直接暴露到公网；优先绑定 `127.0.0.1` 并使用反向代理与防火墙限制访问。
+- **反向代理注意事项**：经反代后服务端看到的来源 IP 都是代理的地址，按 IP 的限流/失败锁定会按“代理这一个 IP”计算——任何人连续输错 `auth-failures` 次令牌都会让该 IP（也就是所有经代理的请求）被锁定 `lockout-seconds` 秒。建议在反代层自行做鉴权与限流，或调高阈值；如需按真实客户端区分，请在可信代理后正确传递并信任 `X-Forwarded-For`（本插件默认不信任该头，以免被伪造绕过）。
+- 内置 Bearer 鉴权、Host/Origin 白名单、CORS、按 IP 限流与失败锁定；追踪客户端数量达到上限后会拒绝新客户端。内部异常只写日志，对外统一返回 `Internal server error`，不泄露 SQL 或文件路径。
+- `import` / `import-replace` / `delete-all` 三个高危接口在代码与配置中均**默认关闭**（即使旧配置文件缺少对应键也不会被意外打开），需要时请显式设为 `true`。
+- 修改 `host`/`port`/`token` 后需要重启服务器才生效；其他配置项可通过 `/cdk/reload` 热重载。
 
 ## 权限节点
 

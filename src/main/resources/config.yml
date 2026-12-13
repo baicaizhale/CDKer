@@ -29,3 +29,40 @@ settings:
   broadcast: false
   # 广播消息模板 (支持 {player} 和 {type} 变量)
   broadcast-message: "§e玩家 {player} 使用了一个 {type} CDK!"
+
+# HTTP 管理接口（默认关闭；仿 FakePlayer-CE，启用后首次启动会按需下载依赖到 plugins/CDKer/libs）
+http-admin:
+  enabled: false
+  # 建议仅绑定本机，通过反向代理对外开放；本接口不提供 TLS
+  host: "127.0.0.1"
+  port: 3254
+  # 留空则启动时会随机生成并在控制台打印
+  token: ""
+  allow-get: true
+  # 允许访问的 Host，留空表示不限制
+  allowed-hosts: []
+  cors:
+    enabled: false
+    allowed-origins: []
+    max-age: 600
+  rate-limit:
+    requests-per-minute: 120
+    auth-failures: 10
+    lockout-seconds: 60
+  # 各接口独立开关
+  interface:
+    health: true
+    create: true
+    delete: true
+    query: true
+    list: true
+    set: true
+    add: true
+    logs: true
+    reload: true
+    export: true
+    # 导入（尤其是 replace 覆盖）会改写全部数据，默认关闭
+    import: false
+    import-replace: false
+    # 批量删除非常危险，默认关闭
+    delete-all: false

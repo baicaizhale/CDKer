@@ -134,6 +134,54 @@ public class CdkRecordDao {
     }
 
     /**
+     * 只设置剩余次数（不整行写回），避免覆盖并发兑换对其它列的修改。
+     */
+    public void setRemainingUses(String code, int uses) throws SQLException {
+        String sql = String.format("UPDATE %srecords SET remaining_uses = ? WHERE cdk_code = ?", tablePrefix);
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, uses);
+            ps.setString(2, code);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 原子增加剩余次数（-1 无限不变）。只更新次数列，避免整行写回覆盖玩家并发兑换的扣减。
+     */
+    public void addUses(String code, int amount) throws SQLException {
+        String sql = String.format(
+                "UPDATE %srecords SET remaining_uses = CASE WHEN remaining_uses = -1 THEN -1 ELSE remaining_uses + ? END WHERE cdk_code = ?",
+                tablePrefix);
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, amount);
+            ps.setString(2, code);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 只更新 CDK 的非次数属性。set 接口修改 commands/note 等时用这个方法，
+     * 不碰 remaining_uses，避免把读到的旧次数写回、覆盖期间发生的兑换。
+     */
+    public void updateCdkMetadata(CdkRecord record) throws SQLException {
+        String sql = String.format(
+                "UPDATE %srecords SET commands = ?, expire_time = ?, note = ?, cdk_type = ?, per_player_multiple = ? WHERE cdk_code = ?",
+                tablePrefix);
+        try (Connection conn = databaseManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, String.join("|", record.getCommands()));
+            ps.setString(2, record.getExpireTime());
+            ps.setString(3, record.getNote());
+            ps.setString(4, record.getCdkType());
+            ps.setBoolean(5, record.isPerPlayerMultiple());
+            ps.setString(6, record.getCdkCode());
+            ps.executeUpdate();
+        }
+    }
+
+    /**
      * 删除指定CDK。logs 表外键指向 records（MySQL 会强制），必须先删该码的使用日志再删记录，
      * 否则 MySQL 下删除会因外键失败；SQLite 默认不启用外键，则表现为残留孤儿日志。
      */
