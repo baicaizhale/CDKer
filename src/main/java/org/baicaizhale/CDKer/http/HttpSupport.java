@@ -136,7 +136,13 @@ public abstract class HttpSupport {
     }
 
     protected boolean interfaceEnabled(String name) {
-        return plugin.getConfig().getBoolean("http-admin.interface." + name, true);
+        // 危险接口即便老配置里缺失对应键也默认关闭，避免“只在旧 config.yml 加一行 enabled: true”
+        // 时把 import / import-replace / delete-all 意外打开。
+        boolean fallback = switch (name) {
+            case "import", "import-replace", "delete-all" -> false;
+            default -> true;
+        };
+        return plugin.getConfig().getBoolean("http-admin.interface." + name, fallback);
     }
 
     protected boolean isMethodAllowed(Exchange ex) {
@@ -155,10 +161,13 @@ public abstract class HttpSupport {
         try {
             endpoint.handle(ex);
         } catch (IllegalArgumentException e) {
+            // 参数校验错误是业务主动抛出的，不含敏感信息，可安全回显
             sendJson(ex, 400, "failure", e.getMessage());
         } catch (Exception e) {
-            plugin.getLogger().warning("[HTTP] " + name + " failed: " + rootMsg(e));
-            sendJson(ex, 500, "failure", rootMsg(e));
+            // 内部异常只写日志，对外返回通用提示，避免带出 SQL 语句或文件路径
+            plugin.getLogger().log(java.util.logging.Level.WARNING,
+                    "[HTTP] " + name + " failed", e);
+            sendJson(ex, 500, "failure", "Internal server error");
         }
     }
 

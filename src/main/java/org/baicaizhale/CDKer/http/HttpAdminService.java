@@ -131,6 +131,11 @@ public final class HttpAdminService extends HttpSupport {
 
         String ip = remoteAddress(ex);
         ClientState state = client(ip);
+        if (state == null) {
+            // 追踪表已满且无可回收项：拒绝新客户端，避免上限失效后被用来绕过限流
+            sendJsonNoQuery(ex, 429, "failure", "Too many tracked clients, try again later");
+            return;
+        }
         long now = System.currentTimeMillis();
         if (state.isLocked(now)) {
             sendJsonNoQuery(ex, 429, "failure", "Too many failed attempts, try again later");
@@ -177,6 +182,10 @@ public final class HttpAdminService extends HttpSupport {
         if (clients.size() >= MAX_TRACKED_CLIENTS) {
             long now = System.currentTimeMillis();
             clients.entrySet().removeIf(entry -> entry.getValue().isExpired(now));
+            // 清理后仍满：真正拒绝新 IP，而不是继续加入导致上限失效
+            if (clients.size() >= MAX_TRACKED_CLIENTS && !clients.containsKey(ip)) {
+                return null;
+            }
         }
         return clients.computeIfAbsent(ip, key -> new ClientState());
     }

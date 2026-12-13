@@ -152,34 +152,42 @@ public final class CdkHttpHandler extends HttpSupport {
             }
             String property = required(exchange, "property").toLowerCase();
             String value = orEmpty(query(exchange, "value"));
-            switch (property) {
-                case "remaining_uses" -> {
-                    int uses = Integer.parseInt(value);
-                    if (uses != -1 && uses <= 0) {
-                        throw new IllegalArgumentException("uses must be -1 or a positive integer");
-                    }
-                    record.setRemainingUses(uses);
+            if ("remaining_uses".equals(property)) {
+                int uses;
+                try {
+                    uses = Integer.parseInt(value);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("Invalid number: value");
                 }
-                case "commands" -> {
-                    List<String> commands = CommandUtils.parseCommands(value);
-                    String invalid = CommandUtils.findInvalidSleepCommand(commands);
-                    if (invalid != null) {
-                        throw new IllegalArgumentException("Invalid sleep command: " + invalid);
-                    }
-                    record.setCommands(commands);
+                if (uses != -1 && uses <= 0) {
+                    throw new IllegalArgumentException("uses must be -1 or a positive integer");
                 }
-                case "expire_time" -> {
-                    if (!CommandUtils.isValidExpireTime(value)) {
-                        throw new IllegalArgumentException("Invalid expire time: " + value);
+                // 次数用独立 SQL 更新，不整行写回，避免覆盖期间发生的兑换
+                plugin.getCdkRecordDao().setRemainingUses(record.getCdkCode(), uses);
+            } else {
+                switch (property) {
+                    case "commands" -> {
+                        List<String> commands = CommandUtils.parseCommands(value);
+                        String invalid = CommandUtils.findInvalidSleepCommand(commands);
+                        if (invalid != null) {
+                            throw new IllegalArgumentException("Invalid sleep command: " + invalid);
+                        }
+                        record.setCommands(commands);
                     }
-                    record.setExpireTime(value);
+                    case "expire_time" -> {
+                        if (!CommandUtils.isValidExpireTime(value)) {
+                            throw new IllegalArgumentException("Invalid expire time: " + value);
+                        }
+                        record.setExpireTime(value);
+                    }
+                    case "note" -> record.setNote(value);
+                    case "cdk_type" -> record.setCdkType(value);
+                    case "per_player_multiple" -> record.setPerPlayerMultiple(Boolean.parseBoolean(value));
+                    default -> throw new IllegalArgumentException("Unknown property: " + property);
                 }
-                case "note" -> record.setNote(value);
-                case "cdk_type" -> record.setCdkType(value);
-                case "per_player_multiple" -> record.setPerPlayerMultiple(Boolean.parseBoolean(value));
-                default -> throw new IllegalArgumentException("Unknown property: " + property);
+                // 只写元数据列，不碰 remaining_uses
+                plugin.getCdkRecordDao().updateCdkMetadata(record);
             }
-            plugin.getCdkRecordDao().updateCdk(record);
             Map<String, Object> result = payload("success");
             result.put("code", record.getCdkCode());
             result.put("property", property);
@@ -199,14 +207,13 @@ public final class CdkHttpHandler extends HttpSupport {
             if (amount <= 0) {
                 throw new IllegalArgumentException("amount must be positive");
             }
-            // -1 表示无限次数，不参与加减
-            if (record.getRemainingUses() != -1) {
-                record.setRemainingUses(record.getRemainingUses() + amount);
-            }
-            plugin.getCdkRecordDao().updateCdk(record);
+            // 原子加次数：只在非无限（-1）时生效，SQL 内完成，整行其它列不受影响，
+            // 也不会覆盖期间发生的兑换；随后重读以返回准确的最新次数。
+            plugin.getCdkRecordDao().addUses(record.getCdkCode(), amount);
+            CdkRecord fresh = plugin.getCdkRecordDao().getCdkByCode(record.getCdkCode());
             Map<String, Object> result = payload("success");
             result.put("code", record.getCdkCode());
-            result.put("remainingUses", record.getRemainingUses());
+            result.put("remainingUses", fresh == null ? record.getRemainingUses() : fresh.getRemainingUses());
             sendJson(exchange, 200, result);
         });
     }
@@ -298,10 +305,18 @@ public final class CdkHttpHandler extends HttpSupport {
         });
     }
 
-    /** 只允许插件数据目录内的简单文件名，防止 query 参数越权读写任意路径。 */
+    /**
+     * 只允许插件数据目录内的简单文件名，防止 query 参数越权读写任意路径；
+     * 同时禁止把 CDK 数据写入/读自插件自身配置（config.yml、lang_*.yml）与数据库文件，
+     * 避免导出覆盖配置导致数据库设置和 http-admin 配置丢失。
+     */
     private File resolveFile(String name) {
         if (!name.matches("[A-Za-z0-9_.-]+") || name.contains("..")) {
             throw new IllegalArgumentException("Invalid file name: " + name);
+        }
+        if (isProtectedConfigFile(name)) {
+            throw new IllegalArgumentException(
+                    "Refusing to use a plugin config/database file: " + name);
         }
         File directory = plugin.getDataFolder().getAbsoluteFile();
         File file = new File(directory, name).getAbsoluteFile();
@@ -309,6 +324,17 @@ public final class CdkHttpHandler extends HttpSupport {
             throw new IllegalArgumentException("Invalid file name: " + name);
         }
         return file;
+    }
+
+    /** 插件运行依赖的文件，不允许被导出覆盖或被当作 CDK 数据源导入。 */
+    private static boolean isProtectedConfigFile(String name) {
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.equals("config.yml")
+                || lower.equals("database.yml")
+                || lower.startsWith("lang_") && (lower.endsWith(".yml") || lower.endsWith(".yaml"))
+                || lower.endsWith(".db")
+                || lower.endsWith(".db-shm")
+                || lower.endsWith(".db-wal");
     }
 
     private CdkRecord findRecord(Exchange ex) throws SQLException {

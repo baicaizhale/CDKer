@@ -3,6 +3,7 @@ package org.baicaizhale.CDKer;
 import org.baicaizhale.CDKer.command.MainCommandExecutor;
 import org.baicaizhale.CDKer.http.HttpAdminService;
 import org.baicaizhale.CDKer.library.LibraryManager;
+import org.baicaizhale.CDKer.library.LibrarySet;
 import org.baicaizhale.CDKer.listener.PlayerJoinListener;
 import org.baicaizhale.CDKer.manager.ConfigurationManager;
 import org.baicaizhale.CDKer.database.DatabaseManager;
@@ -27,6 +28,7 @@ public class CDKer extends JavaPlugin {
     private HttpAdminService httpAdminService;
     private volatile WatchService watcher;
     private volatile Thread watchThread;
+    private volatile boolean disabling = false;
     private long lastReloadTime = 0L; // 新增：记录上次重载时间
 
     @Override
@@ -37,13 +39,9 @@ public class CDKer extends JavaPlugin {
         configurationManager = new ConfigurationManager(this);
         configurationManager.loadAllConfigs();
 
-        // 按需下载 HTTP 服务依赖（Undertow）；下载失败不禁用插件，仅 HTTP 接口不可用
+        // HTTP 服务依赖（Undertow）改为后台异步下载，避免首次开服时逐个下载阻塞主线程；
+        // 下载完成后再回到主线程启动 HTTP 服务。下载失败不禁用插件，仅 HTTP 接口不可用。
         libraryManager = new LibraryManager(this);
-        try {
-            libraryManager.ensureEnabledFeatures(getConfig());
-        } catch (RuntimeException e) {
-            getLogger().severe("准备 HTTP 服务依赖失败，HTTP 接口将不可用: " + e.getMessage());
-        }
 
         // 初始化数据库
         try {
@@ -67,9 +65,9 @@ public class CDKer extends JavaPlugin {
         getServer().getPluginManager().registerEvents(
                 new PlayerJoinListener(this, mainCommandExecutor.getUseExecutor()), this);
 
-        // 启动 HTTP 管理接口（默认关闭）
+        // 启动 HTTP 管理接口（默认关闭）：依赖准备放到后台线程
         httpAdminService = new HttpAdminService(this, libraryManager);
-        httpAdminService.start();
+        startHttpAdminAsync();
 
         // 启动文件监听
         startWatchingConfigs();
@@ -86,6 +84,7 @@ public class CDKer extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        disabling = true;
         // 停止 HTTP 管理接口
         if (httpAdminService != null) {
             httpAdminService.stop();
@@ -99,6 +98,40 @@ public class CDKer extends JavaPlugin {
             databaseManager.close();
         }
         getLogger().info("CDKer plugin has been disabled!");
+    }
+
+    /**
+     * 后台准备 HTTP 依赖并启动服务，全程不占用主线程，避免首次开服因下载 jar 卡顿。
+     * 只有配置确实启用了 HTTP 接口时才下载依赖。
+     */
+    private void startHttpAdminAsync() {
+        if (!libraryManager.isHttpAdminEnabled(getConfig())) {
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                libraryManager.ensure(LibrarySet.UNDERTOW);
+            } catch (RuntimeException e) {
+                getLogger().severe("后台准备 HTTP 服务依赖失败，HTTP 接口将不可用: " + e.getMessage());
+                return;
+            }
+            if (disabling || !isEnabled()) {
+                return;
+            }
+            // 依赖就绪后回到主线程启动服务（Undertow 绑定端口本身很快，不阻塞开服）
+            getServer().getScheduler().runTask(this, () -> {
+                if (disabling || !isEnabled()) {
+                    return;
+                }
+                try {
+                    httpAdminService.start();
+                } catch (RuntimeException e) {
+                    getLogger().severe("启动 HTTP 管理接口失败: " + e.getMessage());
+                }
+            });
+        }, "CDKer-HTTP-LibraryLoader");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     public ConfigurationManager getConfigurationManager() {
